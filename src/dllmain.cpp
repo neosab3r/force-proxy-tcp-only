@@ -55,6 +55,7 @@ BOOL APIENTRY DllMain( HMODULE hModule,
                 }
             }
 
+            InitProxyRuntime();
             InitHooks();
         } 
         break;
@@ -65,4 +66,3 @@ BOOL APIENTRY DllMain( HMODULE hModule,
     }
     return TRUE;
 }
-

@@ -8,8 +8,13 @@
 
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
+#include <cstdarg>
+#include <atomic>
+#include <mutex>
+#include <fstream>
+#include <string>
 
-#include <vector>
 #include <map>
 #include <shared_mutex>
 
