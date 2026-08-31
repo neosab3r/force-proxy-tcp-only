@@ -1,56 +1,71 @@
-# Force-Proxy
+# Force-Proxy (TCP-only fork)
 
-This is a DLL that hooks a few [Winsock 2](https://learn.microsoft.com/en-us/windows/win32/winsock/windows-sockets-start-page-2) APIs to redirect TCP and UDP sockets to a SOCKS5 proxy.
+Fork of [runetfreedom/force-proxy](https://github.com/runetfreedom/force-proxy) for **Discord Proxy Tray**.
 
-Both blocking and non-blocking sockets are supported.
+Repo: https://github.com/neosab3r/force-proxy-tcp-only
 
-SOCKS5 login/password authentication are supported.
+## Goal
 
-## Motivation
+- **TCP** (chat, gateway, CDN HTTPS) → local **SOCKS5** (v2rayN / Happ, no TUN)
+- **UDP** (voice / Go Live / WebRTC) → **not** proxied; leave for **winws / zapret** desync
 
-Sometimes there is a need to redirect traffic of some application to SOCKS5 proxy, which does not have such functionality. 
+Loaded via stock **discord-voice-proxy** `DWrite.dll` + this `force-proxy.dll` + `proxy.txt`.
 
-This is an attempt to provide a free and fully open source alternative to commercial solutions for process proxification.
+## What works (verified)
 
-## How it works
+Discord starts and stays online with:
 
-Once injected into the target process, this DLL hooks several Winsock 2 APIs using [Microsoft Detours](https://github.com/microsoft/Detours).
+1. **TCP-only `connect()` hook** — SOCKS5 CONNECT; UDP sockets pass through (no UDP ASSOCIATE / sendto / recvfrom hooks).
+2. **Non-blocking completion** after SOCKS is ready:
+   - clear `SO_ERROR`
+   - **`SetEvent`** on the socket’s `WSAEventSelect` event
+   - return **`WSAEWOULDBLOCK`** (stock contract)
+3. Local DNS as usual — Discord resolves names; we proxy by **IP:port** on `connect()`.
+4. Soft on/off: **`PROXY_ENABLED`** in `proxy.txt` (hot-reload ~500ms; only **new** connects).
+5. Staged file log: `force-proxy.log` next to the process (`[boot]` `[hooks]` `[mode]` `[tcp]` `[ok]` `[fail]` `[direct]`).
 
-For TCP, just change the connection target to a proxy server and send a socks5 CONNECT request.
+Clean A/B (no system proxy; SOCKS only on `127.0.0.1:10808`): this build boots like stock force-proxy / drover.
 
-For UDP, socks5 UDP ASSOCIATE is requested during bind. All UDP packets are then encapsulated and sent to the associated port of the proxy server. For incoming packets, the correct sender is restored from the header and the packet is decapsulated.
+### Non-block note (important)
 
-Here is the list of Winsock 2 APIs that are hooked:
+| After SOCKS ready | Result |
+|-------------------|--------|
+| `WSAEWOULDBLOCK` only (stock-like, no event) | Discord **Update Failed** / retries |
+| `SUCCESS` (0) | Update OK, then **black Starting** hang |
+| **`WSAEWOULDBLOCK` + `SetEvent`** | **Works** |
 
-1. [connect](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-connect) - for TCP redirection
-2. [bind](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-bind) - good time to request UDP ASSOCIATE
-3. [sendto](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-sendto) and [WSASendTo](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-WSASendTo) - to encapsulate a UDP packet and redirect it to a proxy
-4. [recvfrom](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-recvfrom) and [WSARecvFrom](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-WSARecvFrom) - to decapsulate a UDP packet and restore the sender field
-5. [ioctlsocket](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-ioctlsocket) and [WSAEventSelect](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-WSAEventSelect) - to determine that socket is set to non-blocking mode
-6. [closesocket](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-closesocket) - to cleanup
+Do not “simplify” this without re-testing a full cold start.
 
-## Limitations
+## What did **not** work
 
-Currently only IPv4 support is implemented.
+These were tried and **broke Discord** (Starting hang, Update Failed, or worse than stock). Do **not** reintroduce:
 
-## Real usage examples
+- Fake DNS / mapped ranges (`198.18.0.0/15`, etc.)
+- Hooking `GetAddrInfo` / `GetAddrInfoEx` to force traffic through the DLL
+- Blocking DoH or UDP/53 from Discord
+- Extra `ConnectEx` detours “to catch everything”
+- Returning bare `SUCCESS` on non-block `connect` after SOCKS
+- Returning bare `WSAEWOULDBLOCK` without waking the `WSAEventSelect` event
 
-[@runetfreedom/discord-voice-proxy](https://github.com/runetfreedom/discord-voice-proxy) - project that uses DLL Hijacking to load this DLL into Discord processes to redirect all traffic (including WebRTC) to the proxy.
+Stock force-proxy and drover work with **local DNS + TCP connect hook**. That is enough when SOCKS is up.
 
-## Be careful
+## `proxy.txt` (via DWrite loader)
 
-**Do not try to inject this DLL into games protected by anti-cheat!** 
+```
+SOCKS5_PROXY_ADDRESS=127.0.0.1
+SOCKS5_PROXY_PORT=10808
+PROXY_ENABLED=1
+PROXY_LOG=1
+```
 
-From an anti-cheat point of view, injecting an unsigned DLL and hooking system calls looks like typical cheat behavior, so you will most likely be banned.
+- `PROXY_ENABLED=0` → new TCP connects go **direct** (DLL stays loaded).
+- `PROXY_LOG=0` → disable `force-proxy.log`.
+- Optional env: same keys, plus `PROXY_LOG_PATH`, `SOCKS5_PROXY_*`.
 
-## Getting started
+## Build
 
-Just find any of the thousands of DLL injectors and inject that DLL into the target process.
+VS 2026 / toolset **v145**, vcpkg Detours. **x64 Release** → `force-proxy.dll`.
 
-You can pass parameters using environment variables:
+## License
 
-1. `SOCKS5_PROXY_ADDRESS` - proxy ip address
-2. `SOCKS5_PROXY_PORT` - proxy port
-3. `SOCKS5_PROXY_TIMEOUT` - proxy connection timeout (optional)
-3. `SOCKS5_PROXY_LOGIN` - proxy login (optional)
-3. `SOCKS5_PROXY_PASSWORD` - proxy password (optional)
+GPL-3.0 — see `LICENSE.txt`.
