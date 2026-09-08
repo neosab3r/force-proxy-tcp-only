@@ -129,12 +129,18 @@ void InitProxyRuntime()
 	GetExeName(exeName, sizeof(exeName));
 	char socksIp[INET_ADDRSTRLEN] = {};
 	inet_ntop(AF_INET, &g_ProxyAddress, socksIp, sizeof(socksIp));
-	ProxyLog("[boot] pid=%lu exe=%s socks=%s:%u log=%d",
+#ifdef FORCE_PROXY_FULL
+	const char* variant = "tcp+udp";
+#else
+	const char* variant = "tcp-only";
+#endif
+	ProxyLog("[boot] pid=%lu exe=%s socks=%s:%u log=%d variant=%s",
 		GetCurrentProcessId(),
 		exeName,
 		socksIp,
 		ntohs(g_ProxyPort),
-		g_ProxyLogEnabled ? 1 : 0);
+		g_ProxyLogEnabled ? 1 : 0,
+		variant);
 	LogEnabledIfChanged(false);
 }
 
@@ -332,3 +338,72 @@ int ConnectThroughSocks5(SOCKET s, const struct sockaddr_in* targetAddr, bool no
 	WSASetLastError(0);
 	return ERROR_SUCCESS;
 }
+
+#ifdef FORCE_PROXY_FULL
+
+bool SetNonBlockingMode(SOCKET s, bool nonBlocked)
+{
+	u_long mode = nonBlocked ? 1 : 0;
+	return Real_ioctlsocket(s, FIONBIO, &mode) == NO_ERROR;
+}
+
+bool InitializeSocks5UdpAssociation(udp_association_entry_t* entry)
+{
+	entry->proxySocket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (entry->proxySocket == INVALID_SOCKET) {
+		return false;
+	}
+
+	SetNonBlockingMode(entry->proxySocket, true);
+
+	if (ConnectToProxy(entry->proxySocket, true) != ERROR_SUCCESS) {
+		return false;
+	}
+
+	if (SendSocks5Handshake(entry->proxySocket, true) != ERROR_SUCCESS) {
+		return false;
+	}
+
+	uint8_t udpAssociateRequest[10] = { 0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0 };
+	WaitForWrite(entry->proxySocket, g_ProxyTimeout);
+	send(entry->proxySocket, (const char*)udpAssociateRequest, sizeof(udpAssociateRequest), 0);
+
+	uint8_t udpAssociateResponse[10] = {};
+	WaitForRead(entry->proxySocket, g_ProxyTimeout);
+	recv(entry->proxySocket, (char*)udpAssociateResponse, sizeof(udpAssociateResponse), 0);
+
+	if (udpAssociateResponse[1] != 0x00) {
+		return false;
+	}
+
+	entry->udpProxyAddr.sin_family = AF_INET;
+	memcpy(&entry->udpProxyAddr.sin_addr, udpAssociateResponse + 4, 4);
+	memcpy(&entry->udpProxyAddr.sin_port, udpAssociateResponse + 8, 2);
+
+	return true;
+}
+
+void EncapsulateUDPPacket(WSABUF* target, char* buf, int len, const sockaddr* lpTo)
+{
+	target->len = len + 10;
+	target->buf = (char*)malloc(target->len);
+
+	target->buf[0] = 0;
+	target->buf[1] = 0;
+	target->buf[2] = 0;
+	target->buf[3] = 1;
+
+	const struct sockaddr_in* addr = reinterpret_cast<const struct sockaddr_in*>(lpTo);
+	memcpy(&target->buf[4], &addr->sin_addr.s_addr, sizeof(addr->sin_addr.s_addr));
+	memcpy(&target->buf[8], &addr->sin_port, sizeof(addr->sin_port));
+	memcpy(&target->buf[10], buf, len);
+}
+
+void ExtractSockAddr(char* buf, sockaddr* target)
+{
+	const struct sockaddr_in* addr = reinterpret_cast<const struct sockaddr_in*>(target);
+	memcpy((void*)&addr->sin_addr.s_addr, &buf[4], sizeof(addr->sin_addr.s_addr));
+	memcpy((void*)&addr->sin_port, &buf[8], sizeof(addr->sin_port));
+}
+
+#endif // FORCE_PROXY_FULL

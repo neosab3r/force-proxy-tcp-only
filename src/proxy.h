@@ -8,8 +8,18 @@ extern char g_ProxyPassword[256];
 extern std::atomic<bool> g_ProxyEnabled;
 extern bool g_ProxyLogEnabled;
 
+typedef struct {
+	SOCKET proxySocket;
+	sockaddr_in udpProxyAddr;
+} udp_association_entry_t;
+
 void InitProxyRuntime();
 bool IsProxyEnabled();
 void ProxyLog(const char* fmt, ...);
 
 int ConnectThroughSocks5(SOCKET s, const struct sockaddr_in* targetAddr, bool nonBlocking);
+
+bool InitializeSocks5UdpAssociation(udp_association_entry_t* entry);
+void EncapsulateUDPPacket(WSABUF* target, char* buf, int len, const sockaddr* lpTo);
+void ExtractSockAddr(char* buf, sockaddr* target);
+bool SetNonBlockingMode(SOCKET s, bool nonBlocked);
